@@ -1,0 +1,623 @@
+<!doctype html>
+<!--
+  WebShaderLab: GLSL(WebGL2) 실습 페이지. 파일 하나로 동작한다 (외부 라이브러리 없음).
+  - Fragment: Shadertoy처럼 mainImage만 쓴다. 화면 전체 삼각형이 고정.
+  - Vertex:   vertexshaderart처럼 정점 번호(vertexId)로 위치·색을 정한다. 프래그먼트는 v_color를 그대로 칠함.
+  - Both:     평면/구 메시에 정점·프래그먼트 셰이더를 둘 다 쓴다. 드래그로 회전, 휠로 확대.
+  코드는 입력할 때마다 다시 컴파일되고 브라우저(localStorage)에 저장된다. 오류 줄 번호는 편집기 기준이다.
+-->
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>WebShaderLab</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #111; color: #ddd; font: 13px/1.4 system-ui, sans-serif; }
+  #app { display: flex; height: 100%; }
+  #view { flex: 1 1 60%; position: relative; min-width: 0; }
+  canvas { width: 100%; height: 100%; display: block; touch-action: none; }
+  #side { flex: 1 1 40%; display: flex; flex-direction: column; min-width: 320px; border-left: 1px solid #333; }
+  #bar { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; padding: 6px; border-bottom: 1px solid #333; }
+  button, select, input { background: #222; color: #ddd; border: 1px solid #444; border-radius: 3px; padding: 3px 6px; font: inherit; }
+  button.on { background: #4488cc; color: #fff; }
+  .hidden { display: none !important; }
+  #editors { flex: 1; display: flex; flex-direction: column; min-height: 0; }
+  #editors label { padding: 4px 6px; color: #888; }
+  textarea { flex: 1; min-height: 0; resize: none; background: #1a1a1a; color: #e6e6e6; border: 0; border-top: 1px solid #333;
+             padding: 6px; font: 13px/1.45 Consolas, monospace; tab-size: 4; white-space: pre; outline: none; }
+  #log { max-height: 30%; overflow: auto; margin: 0; padding: 6px; background: #2a1414; color: #f88; font: 12px Consolas, monospace; white-space: pre-wrap; }
+  #log:empty { display: none; }
+  .sep { width: 1px; align-self: stretch; background: #333; }
+  #fileName { color: #888; max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="view"><canvas id="canvas"></canvas></div>
+  <div id="side">
+    <div id="bar">
+      <button data-mode="frag">Fragment</button>
+      <button data-mode="vert">Vertex</button>
+      <button data-mode="both">Both</button>
+      <span id="vertOpts">
+        <select id="prim">
+          <option>POINTS</option><option>LINES</option><option>LINE_STRIP</option><option>LINE_LOOP</option>
+          <option>TRIANGLES</option><option>TRIANGLE_STRIP</option>
+        </select>
+        <input id="count" type="number" min="1" max="1000000" value="10000" style="width: 80px" title="vertexCount">
+      </span>
+      <span id="bothOpts">
+        <select id="mesh"><option value="plane">Plane</option><option value="sphere">Sphere</option></select>
+      </span>
+      <button id="reset" title="이 모드의 코드를 기본 예제로 되돌린다">Reset</button>
+      <span class="sep"></span>
+      <button id="open" title="열기 (Ctrl+O). 파일을 화면에 끌어다 놓아도 된다">Open</button>
+      <button id="save" title="저장 (Ctrl+S)">Save</button>
+      <button id="saveAs" title="다른 이름으로 저장 (Ctrl+Shift+S)">Save As</button>
+      <span id="fileName"></span>
+      <input id="fileInput" type="file" accept=".glsl,.frag,.vert,.txt" class="hidden">
+    </div>
+    <div id="editors">
+      <label id="labelA"></label><textarea id="srcA" spellcheck="false"></textarea>
+      <label id="labelB"></label><textarea id="srcB" spellcheck="false"></textarea>
+    </div>
+    <pre id="log"></pre>
+  </div>
+</div>
+
+<script>
+'use strict';
+
+// ---------- 기본 예제 ----------
+const FRAG_DEFAULT = `// Shadertoy와 같은 mainImage. fragCoord = 픽셀 좌표 (왼쪽 아래 원점)
+// 입력: iResolution, iTime, iTimeDelta, iFrame, iMouse
+void mainImage(out vec4 fragColor, in vec2 fragCoord)
+{
+    vec2 uv = fragCoord / iResolution.xy;
+    vec3 col = 0.5 + 0.5 * cos(iTime + uv.xyx + vec3(0, 2, 4));
+
+    // 마우스를 누르고 있으면 그 자리에 원
+    if (iMouse.z > 0.0 && length(fragCoord - iMouse.xy) < 20.0) col = 1.0 - col;
+
+    fragColor = vec4(col, 1.0);
+}
+`;
+
+const VERT_DEFAULT = `// vertexshaderart처럼 정점 번호만으로 위치와 색을 정한다.
+// 입력: vertexId, vertexCount, time, resolution, mouse(-1~1)
+// 출력: gl_Position, gl_PointSize, v_color
+void main()
+{
+    float across = floor(sqrt(vertexCount));
+    float x = mod(vertexId, across);
+    float y = floor(vertexId / across);
+    vec2 uv = vec2(x, y) / (across - 1.0);          // 0~1 격자
+
+    vec2 xy = uv * 2.0 - 1.0;
+    xy.y += 0.1 * sin(xy.x * 6.0 + time * 2.0);    // 물결
+
+    float aspect = resolution.x / resolution.y;
+    gl_Position = vec4(xy.x * 0.9 / aspect, xy.y * 0.9, 0.0, 1.0);
+    gl_PointSize = 3.0;
+    v_color = vec4(uv, 1.0, 1.0);
+}
+`;
+
+const BOTH_VERT_DEFAULT = `// 정점: 평면(Plane)을 물결치게 하고, 노멀·높이·uv를 프래그먼트로 넘긴다.
+// 입력: position, normal, uv, modelMatrix, viewMatrix, projectionMatrix, time, resolution, mouse
+out vec3 vNormal;
+out float vHeight;
+out vec2 vUv;
+
+void main()
+{
+    float k = 6.0, speed = 2.0, amp = 0.1;
+    vec3 p = position;
+    float phase = p.x * k + time * speed;
+    p.y += amp * sin(phase);
+
+    // y = amp·sin(kx + t)의 기울기로 노멀을 다시 구한다. 안 하면 조명이 평평하게 나온다.
+    float slope = amp * k * cos(phase);
+    vNormal = mat3(modelMatrix) * normalize(vec3(-slope, 1.0, 0.0));
+    vHeight = p.y;
+    vUv = uv;
+
+    gl_Position = projectionMatrix * viewMatrix * modelMatrix * vec4(p, 1.0);
+}
+`;
+
+const BOTH_FRAG_DEFAULT = `// 프래그먼트: 넘겨받은 노멀로 조명, 높이로 색을 정한다.
+// 입력: cameraPosition, time, resolution, mouse / 출력: outColor
+in vec3 vNormal;
+in float vHeight;
+in vec2 vUv;
+
+void main()
+{
+    vec3 lightDir = normalize(vec3(0.5, 1.0, 0.3));
+    float diffuse = max(dot(normalize(vNormal), lightDir), 0.0);   // 보간된 노멀은 다시 정규화
+
+    vec3 deep = vec3(0.05, 0.25, 0.55), crest = vec3(0.6, 0.9, 1.0);
+    vec3 base = mix(deep, crest, clamp(vHeight * 5.0 + 0.5, 0.0, 1.0));
+    outColor = vec4(base * (0.25 + 0.75 * diffuse), 1.0);
+}
+`;
+
+// ---------- 모드별 머리말 (편집기 코드 앞에 붙는다) ----------
+// #line 1: 머리말 뒤를 1번 줄로 세게 해서, 컴파일 오류 줄 번호가 편집기와 맞는다.
+const FRAG_HEADER = `#version 300 es
+precision highp float;
+uniform vec3 iResolution;
+uniform float iTime;
+uniform float iTimeDelta;
+uniform int iFrame;
+uniform vec4 iMouse;
+out vec4 outColor;
+#line 1
+`;
+const FRAG_FOOTER = `
+void main() { mainImage(outColor, gl_FragCoord.xy); }
+`;
+// 화면을 덮는 삼각형 하나. 정점 번호 0,1,2 → (-1,-1), (3,-1), (-1,3)
+const FULLSCREEN_VS = `#version 300 es
+void main() {
+    vec2 p = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2);
+    gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
+}`;
+
+const VERT_HEADER = `#version 300 es
+precision highp float;
+uniform float time;
+uniform vec2 resolution;
+uniform vec2 mouse;
+uniform float vertexCount;
+out vec4 v_color;
+#define vertexId float(gl_VertexID)
+#line 1
+`;
+const VERT_FIXED_FS = `#version 300 es
+precision highp float;
+in vec4 v_color;
+out vec4 outColor;
+void main() { outColor = v_color; }`;
+
+const COMMON_UNIFORMS = `uniform float time;
+uniform vec2 resolution;
+uniform vec2 mouse;
+uniform mat4 modelMatrix;
+uniform mat4 viewMatrix;
+uniform mat4 projectionMatrix;
+uniform vec3 cameraPosition;
+`;
+const BOTH_VS_HEADER = `#version 300 es
+precision highp float;
+in vec3 position;
+in vec3 normal;
+in vec2 uv;
+${COMMON_UNIFORMS}#line 1
+`;
+const BOTH_FS_HEADER = `#version 300 es
+precision highp float;
+${COMMON_UNIFORMS}out vec4 outColor;
+#line 1
+`;
+
+const MODES = {
+  frag: { labels: ['Fragment shader (mainImage)'], defaults: [FRAG_DEFAULT],
+          sources: ([a]) => [FULLSCREEN_VS, FRAG_HEADER + a + FRAG_FOOTER] },
+  vert: { labels: ['Vertex shader (fragment 고정: v_color 출력)'], defaults: [VERT_DEFAULT],
+          sources: ([a]) => [VERT_HEADER + a, VERT_FIXED_FS] },
+  both: { labels: ['Vertex shader', 'Fragment shader'], defaults: [BOTH_VERT_DEFAULT, BOTH_FRAG_DEFAULT],
+          sources: ([a, b]) => [BOTH_VS_HEADER + a, BOTH_FS_HEADER + b] },
+};
+
+// ---------- WebGL 준비 ----------
+const $ = (id) => document.getElementById(id);
+const canvas = $('canvas'), log = $('log'), editors = [$('srcA'), $('srcB')];
+const gl = canvas.getContext('webgl2', { alpha: false, antialias: true });
+if (!gl) throw (log.textContent = '이 브라우저는 WebGL2를 지원하지 않습니다.', new Error('no webgl2'));
+
+const ATTRIBS = { position: 0, normal: 1, uv: 2 };
+const emptyVao = gl.createVertexArray();   // Fragment·Vertex 모드: 속성 없이 gl_VertexID만 쓴다
+
+function compile(type, src) {
+  const s = gl.createShader(type);
+  gl.shaderSource(s, src);
+  gl.compileShader(s);
+  if (gl.getShaderParameter(s, gl.COMPILE_STATUS)) return s;
+  const msg = gl.getShaderInfoLog(s);
+  gl.deleteShader(s);
+  throw new Error((type === gl.VERTEX_SHADER ? '[Vertex] ' : '[Fragment] ') + msg);
+}
+
+function link(vsSrc, fsSrc) {
+  const vs = compile(gl.VERTEX_SHADER, vsSrc);
+  let fs;
+  try { fs = compile(gl.FRAGMENT_SHADER, fsSrc); } catch (e) { gl.deleteShader(vs); throw e; }
+  const p = gl.createProgram();
+  gl.attachShader(p, vs);
+  gl.attachShader(p, fs);
+  for (const [name, loc] of Object.entries(ATTRIBS)) gl.bindAttribLocation(p, loc, name);
+  gl.linkProgram(p);
+  gl.deleteShader(vs);
+  gl.deleteShader(fs);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) {
+    const msg = gl.getProgramInfoLog(p);
+    gl.deleteProgram(p);
+    throw new Error('[Link] ' + msg);
+  }
+  return { program: p, uniforms: new Map() };
+}
+
+function uniform(prog, name) {
+  if (!prog.uniforms.has(name)) prog.uniforms.set(name, gl.getUniformLocation(prog.program, name));
+  return prog.uniforms.get(name);   // 셰이더가 안 쓰면 null → gl.uniform*이 조용히 무시한다
+}
+
+// ---------- 메시 (Both 모드) ----------
+function buildMesh(pos, nrm, uvs, idx) {
+  const vao = gl.createVertexArray();
+  gl.bindVertexArray(vao);
+  for (const [data, loc, size] of [[pos, 0, 3], [nrm, 1, 3], [uvs, 2, 2]]) {
+    gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(data), gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(loc);
+    gl.vertexAttribPointer(loc, size, gl.FLOAT, false, 0, 0);
+  }
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer());
+  gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint32Array(idx), gl.STATIC_DRAW);
+  gl.bindVertexArray(null);
+  return { vao, count: idx.length };
+}
+
+// 격자 (cols+1)×(rows+1) 정점을 f(u, v) → { p, n }로 만들고 사각형마다 삼각형 2개
+function grid(cols, rows, f) {
+  const pos = [], nrm = [], uvs = [], idx = [];
+  for (let j = 0; j <= rows; j++) {
+    for (let i = 0; i <= cols; i++) {
+      const u = i / cols, v = j / rows, { p, n } = f(u, v);
+      pos.push(...p); nrm.push(...n); uvs.push(u, v);
+    }
+  }
+  for (let j = 0; j < rows; j++) {
+    for (let i = 0; i < cols; i++) {
+      const a = j * (cols + 1) + i, b = a + 1, c = a + cols + 1, d = c + 1;
+      idx.push(a, b, c, b, d, c);   // 노멀 쪽에서 반시계(CCW) = 앞면
+    }
+  }
+  return buildMesh(pos, nrm, uvs, idx);
+}
+
+const meshes = {
+  // XZ 평면 2×2, 위가 +Y
+  plane: grid(128, 128, (u, v) => ({ p: [u * 2 - 1, 0, 1 - v * 2], n: [0, 1, 0] })),
+  // 반지름 1 구
+  sphere: grid(96, 48, (u, v) => {
+    const th = u * Math.PI * 2, ph = v * Math.PI;
+    const n = [-Math.cos(th) * Math.sin(ph), -Math.cos(ph), Math.sin(th) * Math.sin(ph)];
+    return { p: n, n };
+  }),
+};
+
+// ---------- 행렬 (열 우선, GLSL과 같은 배치) ----------
+function perspective(fovY, aspect, near, far) {
+  const f = 1 / Math.tan(fovY / 2), nf = 1 / (near - far);
+  return new Float32Array([f / aspect, 0, 0, 0, 0, f, 0, 0, 0, 0, (far + near) * nf, -1, 0, 0, 2 * far * near * nf, 0]);
+}
+function lookAt(eye, target) {
+  const sub = (a, b) => a.map((x, i) => x - b[i]);
+  const norm = (a) => { const l = Math.hypot(...a); return a.map((x) => x / l); };
+  const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+  const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  const z = norm(sub(eye, target)), x = norm(cross([0, 1, 0], z)), y = cross(z, x);
+  return new Float32Array([x[0], y[0], z[0], 0, x[1], y[1], z[1], 0, x[2], y[2], z[2], 0, -dot(x, eye), -dot(y, eye), -dot(z, eye), 1]);
+}
+const IDENTITY = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+
+// ---------- 입력 ----------
+// iMouse(Shadertoy): xy = 누르고 있는 동안의 위치, zw = 누른 위치(픽셀). z는 누르는 중에만 +, w는 누른 첫 프레임에만 +.
+const input = { x: 0, y: 0, down: false, clicked: false, iMouse: [0, 0, 0, 0] };
+const orbit = { yaw: 0.6, pitch: 0.5, dist: 3.5 };
+
+function canvasPixel(e) {
+  const r = canvas.getBoundingClientRect(), dpr = canvas.width / r.width;
+  return [(e.clientX - r.left) * dpr, (r.bottom - e.clientY) * dpr];
+}
+canvas.addEventListener('pointerdown', (e) => {
+  canvas.setPointerCapture(e.pointerId);
+  [input.x, input.y] = canvasPixel(e);
+  input.down = true;
+  input.clicked = true;
+  input.iMouse[0] = input.iMouse[2] = input.x;
+  input.iMouse[1] = input.iMouse[3] = input.y;
+});
+canvas.addEventListener('pointermove', (e) => {
+  const [x, y] = canvasPixel(e);
+  if (input.down && mode === 'both') {
+    orbit.yaw -= (x - input.x) * 0.005;
+    orbit.pitch = Math.min(1.5, Math.max(-1.5, orbit.pitch - (y - input.y) * 0.005));
+  }
+  input.x = x;
+  input.y = y;
+});
+const release = () => { input.down = false; };
+canvas.addEventListener('pointerup', release);
+canvas.addEventListener('pointercancel', release);
+canvas.addEventListener('wheel', (e) => {
+  e.preventDefault();
+  orbit.dist = Math.min(20, Math.max(1.2, orbit.dist * Math.exp(e.deltaY * 0.001)));
+}, { passive: false });
+
+// ---------- 모드 전환·편집기 ----------
+let mode = 'frag';
+let current = null;   // 마지막으로 성공한 프로그램. 컴파일이 실패하면 이전 것을 계속 그린다
+let timer = 0;
+
+const storageKey = (m, i) => `webshaderlab:${m}:${i}`;
+
+function setMode(m) {
+  mode = m;
+  const def = MODES[m];
+  document.querySelectorAll('[data-mode]').forEach((b) => b.classList.toggle('on', b.dataset.mode === m));
+  $('vertOpts').classList.toggle('hidden', m !== 'vert');
+  $('bothOpts').classList.toggle('hidden', m !== 'both');
+  editors.forEach((ed, i) => {
+    const used = i < def.labels.length;
+    ed.classList.toggle('hidden', !used);
+    $(i === 0 ? 'labelA' : 'labelB').classList.toggle('hidden', !used);
+    if (!used) return;
+    $(i === 0 ? 'labelA' : 'labelB').textContent = def.labels[i];
+    ed.value = localStorage.getItem(storageKey(m, i)) ?? def.defaults[i];
+  });
+  rebuild();
+}
+
+function saveCode() {
+  const codes = MODES[mode].labels.map((_, i) => editors[i].value);
+  codes.forEach((c, i) => localStorage.setItem(storageKey(mode, i), c));
+  return codes;
+}
+
+function rebuild() {
+  const def = MODES[mode];
+  const codes = saveCode();
+  try {
+    const next = link(...def.sources(codes));
+    if (current) gl.deleteProgram(current.program);
+    current = next;
+    log.textContent = '';
+  } catch (e) {
+    log.textContent = e.message;
+  }
+}
+
+function switchMode(m) {
+  clearTimeout(timer);
+  saveCode();   // 300ms 대기 중에 바꿔도 방금 친 내용이 저장되도록
+  if (current) gl.deleteProgram(current.program);
+  current = null;   // 다른 모드의 프로그램으로 그리지 않도록 비운다
+  setMode(m);
+}
+document.querySelectorAll('[data-mode]').forEach((b) => b.addEventListener('click', () => switchMode(b.dataset.mode)));
+
+// ---------- 파일 저장·열기 ----------
+// 파일 형식: 첫 줄 머리말에 모드와 옵션, Both는 두 셰이더를 구분 줄로 나눈다.
+//   // @webshaderlab vert prim=POINTS count=10000
+//   // @webshaderlab both mesh=plane   ...   //// vertex   ...   //// fragment   ...
+// 머리말이 없는 파일(Shadertoy에서 복사한 코드 등)은 내용으로 모드를 추측한다.
+const HEAD = /^\/\/ @webshaderlab (\w+)(.*)\r?\n/;
+const SPLIT = /^\/\/\/\/ fragment[ \t]*\r?\n?/m;
+let fileHandle = null, fileMode = null, fileName = '';   // 파일 시스템 API로 연 파일이면 Save가 그 파일에 덮어쓴다
+
+function setFile(name, handle) {
+  fileHandle = handle; fileMode = mode; fileName = name ?? '';
+  $('fileName').textContent = $('fileName').title = fileName;
+}
+
+function serialize() {
+  const codes = saveCode();
+  if (mode === 'frag') return `// @webshaderlab frag\n${codes[0]}`;
+  if (mode === 'vert') return `// @webshaderlab vert prim=${$('prim').value} count=${$('count').value}\n${codes[0]}`;
+  return `// @webshaderlab both mesh=${$('mesh').value}\n//// vertex\n${codes[0]}\n//// fragment\n${codes[1]}`;
+}
+
+function load(text, name, handle) {
+  let m, opts = {};
+  const h = text.match(HEAD);
+  if (h && Object.hasOwn(MODES, h[1])) {
+    m = h[1];
+    for (const [, k, v] of h[2].matchAll(/(\w+)=(\S+)/g)) opts[k] = v;
+    text = text.slice(h[0].length);
+  } else if (SPLIT.test(text)) m = 'both';
+  else if (/\bmainImage\b/.test(text)) m = 'frag';
+  else if (/\bgl_Position\b/.test(text)) m = 'vert';
+  else m = mode;
+
+  let codes = [text];
+  if (m === 'both') {
+    const at = text.search(SPLIT);
+    // serialize가 vertex 끝에 붙인 줄바꿈 하나만 떼고, 나머지 공백은 그대로 둔다
+    codes = at < 0
+      ? [text, MODES.both.defaults[1]]   // 구분 줄이 없으면 프래그먼트는 기본값
+      : [text.slice(0, at).replace(/\r?\n$/, ''), text.slice(at).replace(SPLIT, '')];
+    codes[0] = codes[0].replace(/^\/\/\/\/ vertex[ \t]*\r?\n/, '');
+  }
+
+  for (const id of ['prim', 'count', 'mesh']) {   // 그리기 루프가 매 프레임 .value를 읽으므로 값만 넣으면 된다
+    if (opts[id] === undefined) continue;
+    const old = $(id).value;
+    $(id).value = opts[id];
+    if ($(id).value === '') $(id).value = old;   // select에 없는 값이면 원래대로
+  }
+  clearTimeout(timer);
+  saveCode();   // 지금 모드에 치던 내용은 저장해 두고
+  codes.forEach((c, i) => localStorage.setItem(storageKey(m, i), c));   // 불러온 코드를 그 모드 칸에 넣은 뒤
+  if (current) gl.deleteProgram(current.program);
+  current = null;
+  setMode(m);   // 모드를 바꾸면 setMode가 localStorage에서 읽어 편집기에 채운다
+  setFile(name, handle);
+}
+
+async function openFile() {
+  if (!window.showOpenFilePicker) return $('fileInput').click();   // Firefox 등: 파일 선택 창만 가능
+  try {
+    const [handle] = await showOpenFilePicker({ types: [{ description: 'GLSL', accept: { 'text/plain': ['.glsl', '.frag', '.vert', '.txt'] } }] });
+    const file = await handle.getFile();
+    load(await file.text(), file.name, handle);
+  } catch (e) { if (e.name !== 'AbortError') log.textContent = `열기 실패: ${e.message}`; }
+}
+
+async function saveFile(as) {
+  const text = serialize();
+  // 다른 모드에서 연 파일에 덮어쓰면 형식이 바뀌므로, 모드가 다르면 새 이름으로 저장한다
+  if (!as && fileHandle && fileMode === mode) {
+    try {
+      const w = await fileHandle.createWritable();
+      await w.write(text); await w.close();
+      return flash('저장했습니다');
+    } catch (e) { log.textContent = `저장 실패: ${e.message}`; return; }
+  }
+  const suggested = (fileMode === mode && fileName) || `${mode}.glsl`;
+  if (window.showSaveFilePicker) {
+    try {
+      const handle = await showSaveFilePicker({ suggestedName: suggested, types: [{ description: 'GLSL', accept: { 'text/plain': ['.glsl'] } }] });
+      const w = await handle.createWritable();
+      await w.write(text); await w.close();
+      setFile(handle.name, handle);
+      return flash('저장했습니다');
+    } catch (e) { if (e.name !== 'AbortError') log.textContent = `저장 실패: ${e.message}`; return; }
+  }
+  // 파일 시스템 API가 없으면 내려받기로 대신한다(매번 다운로드 폴더에 새 파일)
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([text], { type: 'text/plain' }));
+  a.download = suggested;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  setFile(suggested, null);
+}
+
+function flash(msg) {
+  $('fileName').textContent = `${fileName} — ${msg}`;
+  setTimeout(() => { $('fileName').textContent = fileName; }, 1200);
+}
+
+$('open').addEventListener('click', openFile);
+$('save').addEventListener('click', () => saveFile(false));
+$('saveAs').addEventListener('click', () => saveFile(true));
+$('fileInput').addEventListener('change', async (e) => {
+  const file = e.target.files[0];
+  e.target.value = '';   // 같은 파일을 다시 골라도 change가 나도록
+  if (file) load(await file.text(), file.name, null);
+});
+document.addEventListener('keydown', (e) => {
+  if (!(e.ctrlKey || e.metaKey)) return;
+  const k = e.key.toLowerCase();
+  if (k === 's') { e.preventDefault(); saveFile(e.shiftKey); }
+  else if (k === 'o') { e.preventDefault(); openFile(); }
+});
+// 파일을 끌어올 때만 가로챈다(편집기 안에서 글자를 끌어 옮기는 기본 동작은 그대로)
+const isFileDrag = (e) => e.dataTransfer.types.includes('Files');
+document.addEventListener('dragover', (e) => { if (isFileDrag(e)) e.preventDefault(); });
+document.addEventListener('drop', async (e) => {
+  if (!isFileDrag(e)) return;
+  e.preventDefault();
+  const item = [...e.dataTransfer.items].find((i) => i.kind === 'file');
+  if (!item) return;
+  // DataTransfer는 첫 await 뒤에 비므로, 파일과 핸들 요청을 먼저 동기로 받아 둔다
+  const file = item.getAsFile();
+  const pending = item.getAsFileSystemHandle?.();   // Chromium: 핸들이 있으면 이후 Save가 그 파일에 덮어쓴다
+  try {
+    const handle = pending ? await pending : null;
+    if (handle && handle.kind !== 'file') throw new Error('폴더는 열 수 없습니다');
+    load(await file.text(), file.name, handle);
+  } catch (err) { log.textContent = `열기 실패: ${err.message}`; }
+});
+$('reset').addEventListener('click', () => {
+  if (!confirm('이 모드의 코드를 기본 예제로 되돌릴까요?')) return;
+  MODES[mode].defaults.forEach((_, i) => localStorage.removeItem(storageKey(mode, i)));
+  setMode(mode);
+});
+editors.forEach((ed) => {
+  ed.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(rebuild, 300); });
+  ed.addEventListener('keydown', (e) => {   // Tab은 포커스 이동 대신 공백 4칸
+    if (e.key !== 'Tab') return;
+    e.preventDefault();
+    ed.setRangeText('    ', ed.selectionStart, ed.selectionEnd, 'end');
+    ed.dispatchEvent(new Event('input'));   // setRangeText는 input 이벤트를 내지 않는다
+  });
+});
+
+// ---------- 그리기 ----------
+let start = -1, last = 0, frame = 0;
+
+function draw(now) {
+  requestAnimationFrame(draw);
+  const dpr = window.devicePixelRatio || 1;
+  const w = Math.round(canvas.clientWidth * dpr), h = Math.round(canvas.clientHeight * dpr);
+  if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+
+  if (start < 0) start = last = now;   // 첫 프레임 기준으로 0초부터
+  const time = (now - start) / 1000, dt = (now - last) / 1000;
+  last = now;
+  const m = input.iMouse;
+  if (input.down) { m[0] = input.x; m[1] = input.y; }
+  m[2] = input.down ? Math.abs(m[2]) : -Math.abs(m[2]);
+  m[3] = input.clicked ? Math.abs(m[3]) : -Math.abs(m[3]);
+  input.clicked = false;
+  const mouseNdc = [input.x / w * 2 - 1, input.y / h * 2 - 1];
+
+  gl.viewport(0, 0, w, h);
+  gl.clearColor(0.07, 0.07, 0.08, 1);
+  gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  if (!current) { frame++; return; }
+
+  const p = current;
+  gl.useProgram(p.program);
+
+  if (mode === 'frag') {
+    gl.disable(gl.DEPTH_TEST);
+    gl.disable(gl.BLEND);
+    gl.uniform3f(uniform(p, 'iResolution'), w, h, 1);
+    gl.uniform1f(uniform(p, 'iTime'), time);
+    gl.uniform1f(uniform(p, 'iTimeDelta'), dt);
+    gl.uniform1i(uniform(p, 'iFrame'), frame);
+    gl.uniform4fv(uniform(p, 'iMouse'), m);
+    gl.bindVertexArray(emptyVao);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+  } else {
+    gl.enable(gl.DEPTH_TEST);
+    gl.uniform1f(uniform(p, 'time'), time);
+    gl.uniform2f(uniform(p, 'resolution'), w, h);
+    gl.uniform2fv(uniform(p, 'mouse'), mouseNdc);
+
+    if (mode === 'vert') {
+      // vertexshaderart와 같은 혼합: 미리 곱한 알파 (ONE, ONE_MINUS_SRC_ALPHA)
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+      const count = Math.max(1, Math.min(1e6, $('count').valueAsNumber || 1));
+      gl.uniform1f(uniform(p, 'vertexCount'), count);
+      gl.bindVertexArray(emptyVao);
+      gl.drawArrays(gl[$('prim').value], 0, count);
+    } else {
+      gl.disable(gl.BLEND);
+      const eye = [
+        orbit.dist * Math.cos(orbit.pitch) * Math.sin(orbit.yaw),
+        orbit.dist * Math.sin(orbit.pitch),
+        orbit.dist * Math.cos(orbit.pitch) * Math.cos(orbit.yaw),
+      ];
+      gl.uniformMatrix4fv(uniform(p, 'projectionMatrix'), false, perspective(Math.PI / 4, w / h, 0.05, 100));
+      gl.uniformMatrix4fv(uniform(p, 'viewMatrix'), false, lookAt(eye, [0, 0, 0]));
+      gl.uniformMatrix4fv(uniform(p, 'modelMatrix'), false, IDENTITY);
+      gl.uniform3fv(uniform(p, 'cameraPosition'), eye);
+      const mesh = meshes[$('mesh').value];
+      gl.bindVertexArray(mesh.vao);
+      gl.drawElements(gl.TRIANGLES, mesh.count, gl.UNSIGNED_INT, 0);
+    }
+  }
+  frame++;
+}
+
+setMode('frag');
+requestAnimationFrame(draw);
+</script>
+</body>
+</html>
