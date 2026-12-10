@@ -5,8 +5,9 @@
 # 1) 루트의 모든 것을 무시
 /*
 
-# 2) 이 파일과 Publish 폴더만 예외
+# 2) 이 파일, 저장소 소개(README.md), Publish 폴더만 예외
 !/.gitignore
+!/README.md
 !/Publish/
 
 # 3) Publish 안이라도 OS 잡파일은 제외
