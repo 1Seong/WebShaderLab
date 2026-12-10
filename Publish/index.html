@@ -15,24 +15,53 @@
   #app { display: flex; height: 100%; }
   #view { flex: 1 1 60%; position: relative; min-width: 0; }
   canvas { width: 100%; height: 100%; display: block; touch-action: none; }
-  #side { flex: 1 1 40%; display: flex; flex-direction: column; min-width: 320px; border-left: 1px solid #333; }
+  #side { flex: 1 1 40%; display: flex; flex-direction: column; min-width: 320px; }
+  /* 캔버스와 코드 사이의 손잡이. 끌면 코드 영역 너비가 바뀌고, 더블클릭하면 기본(40%)으로 돌아간다 */
+  #splitter { flex: 0 0 6px; cursor: col-resize; background: #333; border-left: 2px solid #111; border-right: 2px solid #111; touch-action: none; }
+  #splitter:hover, #splitter.drag { background: #4488cc; }
+  body.resizing { cursor: col-resize; user-select: none; }
+  body.resizing canvas { pointer-events: none; }
   #bar { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; padding: 6px; border-bottom: 1px solid #333; }
   button, select, input { background: #222; color: #ddd; border: 1px solid #444; border-radius: 3px; padding: 3px 6px; font: inherit; }
   button.on { background: #4488cc; color: #fff; }
   .hidden { display: none !important; }
   #editors { flex: 1; display: flex; flex-direction: column; min-height: 0; }
   #editors label { padding: 4px 6px; color: #888; }
-  textarea { flex: 1; min-height: 0; resize: none; background: #1a1a1a; color: #e6e6e6; border: 0; border-top: 1px solid #333;
-             padding: 6px; font: 13px/1.45 Consolas, monospace; tab-size: 4; white-space: pre; outline: none; }
+  /* 문법 색: 글자가 투명한 textarea(입력·커서·선택 담당) 뒤에 같은 글을 색칠한 pre를 겹친다.
+     두 요소의 글꼴·여백·줄바꿈·스크롤바 자리를 똑같이 맞춰야 글자가 어긋나지 않는다. */
+  .code { flex: 1; min-height: 0; position: relative; border-top: 1px solid #333; background: #1a1a1a; }
+  .code > textarea, .code > pre {
+    position: absolute; inset: 0; width: 100%; height: 100%; box-sizing: border-box; margin: 0; border: 0;
+    padding: 6px; font: 13px/1.45 Consolas, monospace; tab-size: 4; white-space: pre;
+    scrollbar-gutter: stable;   /* 세로 스크롤바 자리를 둘 다 항상 비워 둬서, 줄바꿈 모드에서 줄이 접히는 위치가 같아진다 */
+  }
+  .code > textarea { resize: none; background: transparent; color: transparent; caret-color: #e6e6e6; outline: none; overflow: auto; }
+  .code > textarea::selection { background: rgba(110, 150, 200, 0.35); }
+  .code > pre { overflow: hidden; pointer-events: none; color: #d8d8d8; }
+  /* 자동 줄바꿈: 긴 줄을 편집기 너비에서 접어 보여 준다. 파일 내용(실제 줄)은 바뀌지 않는다 */
+  #editors.wrap .code > textarea, #editors.wrap .code > pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+
+  /* 색 고르기 기준: 어두운 배경에서 서로 구분되되 채도를 낮춘 색. 주석은 이 랩에서 설명의 본체라서
+     흐리게 죽이지 않고 읽을 수 있는 밝기로 둔다. [NEW] 표시는 단계별 예제에서 바뀐 곳을 찾는 용도라 가장 눈에 띄게. */
+  .t-com  { color: #8ea68e; }                 /* 주석 */
+  .t-new  { color: #1a1a1a; background: #e0a84e; border-radius: 2px; }   /* // [NEW] */
+  .t-pre  { color: #9a93c4; }                 /* #define 등 전처리 */
+  .t-kw   { color: #cf8fbf; }                 /* if, return, const, in/out ... */
+  .t-type { color: #6fb0d0; }                 /* float, vec3, mat2 ... */
+  .t-fn   { color: #d6c38a; }                 /* sin, mix, smoothstep ... 내장 함수 */
+  .t-var  { color: #7fc9b0; }                 /* iTime, fragCoord, gl_Position ... 랩이 주는 입력·출력 */
+  .t-num  { color: #e0976a; }                 /* 숫자 */
   #log { max-height: 30%; overflow: auto; margin: 0; padding: 6px; background: #2a1414; color: #f88; font: 12px Consolas, monospace; white-space: pre-wrap; }
   #log:empty { display: none; }
   .sep { width: 1px; align-self: stretch; background: #333; }
+  #viewSize { color: #888; font: 12px Consolas, monospace; }
   #fileName { color: #888; max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 </style>
 </head>
 <body>
 <div id="app">
   <div id="view"><canvas id="canvas"></canvas></div>
+  <div id="splitter" title="끌어서 코드 영역 너비 조절 (더블클릭: 기본값)"></div>
   <div id="side">
     <div id="bar">
       <button data-mode="frag">Fragment</button>
@@ -53,12 +82,17 @@
       <button id="open" title="열기 (Ctrl+O). 파일을 화면에 끌어다 놓아도 된다">Open</button>
       <button id="save" title="저장 (Ctrl+S)">Save</button>
       <button id="saveAs" title="다른 이름으로 저장 (Ctrl+Shift+S)">Save As</button>
+      <span class="sep"></span>
+      <button data-ratio="1" title="캔버스를 가로세로 1:1로 맞춘다 (코드 영역 너비를 조절)">1:1</button>
+      <button data-ratio="1.7777778" title="캔버스를 16:9로 맞춘다. 게임 화면 비율 (코드 영역 너비를 조절)">16:9</button>
+      <span id="viewSize" title="캔버스 크기 (CSS 픽셀)"></span>
+      <button id="wrap" title="긴 줄 자동 줄바꿈 (Alt+Z). 화면에서만 접고, 오류 줄 번호는 실제 줄 기준 그대로다">Wrap</button>
       <span id="fileName"></span>
       <input id="fileInput" type="file" accept=".glsl,.frag,.vert,.txt" class="hidden">
     </div>
     <div id="editors">
-      <label id="labelA"></label><textarea id="srcA" spellcheck="false"></textarea>
-      <label id="labelB"></label><textarea id="srcB" spellcheck="false"></textarea>
+      <label id="labelA"></label><div class="code"><pre class="hl" aria-hidden="true"></pre><textarea id="srcA" spellcheck="false"></textarea></div>
+      <label id="labelB"></label><div class="code"><pre class="hl" aria-hidden="true"></pre><textarea id="srcB" spellcheck="false"></textarea></div>
     </div>
     <pre id="log"></pre>
   </div>
@@ -66,6 +100,87 @@
 
 <script>
 'use strict';
+
+// ---------- 코드 영역 너비 조절 ----------
+// 손잡이를 끌면 #side의 너비를 픽셀로 고정한다. 값은 localStorage에 남겨서 새로고침해도 유지한다.
+// 캔버스 크기는 매 프레임 clientWidth로 다시 맞추므로 여기서 따로 알려 줄 필요가 없다.
+(() => {
+  const side = document.getElementById('side');
+  const splitter = document.getElementById('splitter');
+  const KEY = 'wsl.sideWidth';
+  const MIN_SIDE = 320, MIN_VIEW = 160;
+  const viewEl = document.getElementById('view'), sizeLabel = document.getElementById('viewSize');
+  function updateSizeLabel() {
+    const w = viewEl.clientWidth, h = viewEl.clientHeight;   // 읽는 순간 레이아웃이 계산되므로 방금 바꾼 너비가 반영된다
+    const tag = Math.abs(w - h) <= 1 ? ' (1:1)' : Math.abs(w - h * 16 / 9) <= 1 ? ' (16:9)' : '';
+    sizeLabel.textContent = `${w}×${h}${tag}`;
+  }   // 코드 툴바가 두 줄 넘게 접히지 않는 너비 / 캔버스가 완전히 사라지지 않는 너비
+
+  function apply(px) {
+    if (px == null) { side.style.flex = ''; updateSizeLabel(); return; }   // 기본 비율(60:40)로
+    const max = window.innerWidth - MIN_VIEW - splitter.offsetWidth;
+    px = Math.max(MIN_SIDE, Math.min(max, px));
+    side.style.flex = `0 0 ${px}px`;
+    updateSizeLabel();
+    return px;
+  }
+  const saved = parseFloat(localStorage.getItem(KEY));
+  if (saved) apply(saved);
+
+  splitter.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    splitter.setPointerCapture(e.pointerId);
+    splitter.classList.add('drag');
+    document.body.classList.add('resizing');
+  });
+  splitter.addEventListener('pointermove', (e) => {
+    if (!splitter.hasPointerCapture(e.pointerId)) return;
+    // 코드 영역은 오른쪽에 붙어 있으므로 너비 = 창 오른쪽 끝 - 포인터 x
+    const px = apply(window.innerWidth - e.clientX - splitter.offsetWidth / 2);
+    localStorage.setItem(KEY, px);
+  });
+  const end = () => { splitter.classList.remove('drag'); document.body.classList.remove('resizing'); };
+  splitter.addEventListener('pointerup', end);
+  splitter.addEventListener('pointercancel', end);
+  splitter.addEventListener('dblclick', () => { localStorage.removeItem(KEY); apply(null); });
+  // 창을 줄였을 때 저장된 너비가 캔버스를 밀어내지 않게 다시 제한
+  window.addEventListener('resize', () => { const v = parseFloat(localStorage.getItem(KEY)); if (v) apply(v); });
+
+  // 비율 버튼(1:1, 16:9): 캔버스 너비가 "높이 × 비율"이 되도록 코드 영역 너비를 역산한다.
+  //   캔버스 너비 = 창 너비 - 손잡이 - 코드 영역 이므로, 코드 영역 = 창 너비 - 손잡이 - 캔버스 높이 × 비율.
+  //   높이는 창이 정하므로 건드리지 않는다. 창이 좁거나 낮으면 최소 너비 제한 때문에 정확히 맞지 않을 수 있다(표시 숫자로 확인).
+  const view = document.getElementById('view');
+  document.querySelectorAll('[data-ratio]').forEach((btn) => btn.addEventListener('click', () => {
+    const ratio = parseFloat(btn.dataset.ratio);
+    const px = apply(window.innerWidth - splitter.offsetWidth - Math.round(view.clientHeight * ratio));
+    localStorage.setItem(KEY, px);
+  }));
+
+  // 현재 캔버스 크기 표시. 1:1이나 16:9에 맞으면 비율을 붙인다 (반올림 때문에 1px 차이는 맞은 것으로 본다).
+  //   창 크기 변화는 ResizeObserver가, 손잡이·버튼 변화는 apply()가 직접 부른다
+  //   (ResizeObserver 알림만 믿으면 탭이 백그라운드일 때 표시가 한 박자 늦게 바뀌는 경우가 있었다).
+  new ResizeObserver(updateSizeLabel).observe(view);
+  updateSizeLabel();
+})();
+
+// ---------- 자동 줄바꿈 토글 ----------
+// 기본은 꺼짐: 접힌 줄은 줄 번호가 하나 더 있는 것처럼 보여서, 오류 메시지의 줄 번호와 눈으로 맞추기 어려워지기 때문이다.
+(() => {
+  const btn = document.getElementById('wrap');
+  const editors = document.getElementById('editors');
+  const KEY = 'wsl.wrap';
+  function set(on) {
+    editors.classList.toggle('wrap', on);
+    btn.classList.toggle('on', on);
+    localStorage.setItem(KEY, on ? '1' : '0');
+  }
+  set(localStorage.getItem(KEY) === '1');
+  btn.addEventListener('click', () => set(!editors.classList.contains('wrap')));
+  // VS Code와 같은 단축키
+  window.addEventListener('keydown', (e) => {
+    if (e.altKey && !e.ctrlKey && !e.metaKey && e.code === 'KeyZ') { e.preventDefault(); btn.click(); }
+  });
+})();
 
 // ---------- 기본 예제 ----------
 const FRAG_DEFAULT = `// Shadertoy와 같은 mainImage. fragCoord = 픽셀 좌표 (왼쪽 아래 원점)
@@ -362,11 +477,12 @@ function setMode(m) {
   $('bothOpts').classList.toggle('hidden', m !== 'both');
   editors.forEach((ed, i) => {
     const used = i < def.labels.length;
-    ed.classList.toggle('hidden', !used);
+    ed.parentElement.classList.toggle('hidden', !used);   // 색칠 레이어와 함께 숨긴다
     $(i === 0 ? 'labelA' : 'labelB').classList.toggle('hidden', !used);
     if (!used) return;
     $(i === 0 ? 'labelA' : 'labelB').textContent = def.labels[i];
     ed.value = localStorage.getItem(storageKey(m, i)) ?? def.defaults[i];
+    highlight(ed);   // value를 코드로 바꾸면 input 이벤트가 나지 않으므로 직접 다시 칠한다
   });
   rebuild();
 }
@@ -537,7 +653,8 @@ $('reset').addEventListener('click', () => {
   setMode(mode);
 });
 editors.forEach((ed) => {
-  ed.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(rebuild, 300); });
+  ed.addEventListener('input', () => { highlight(ed); clearTimeout(timer); timer = setTimeout(rebuild, 300); });
+  ed.addEventListener('scroll', () => syncScroll(ed));
   ed.addEventListener('keydown', (e) => {   // Tab은 포커스 이동 대신 공백 4칸
     if (e.key !== 'Tab') return;
     e.preventDefault();
@@ -545,6 +662,57 @@ editors.forEach((ed) => {
     ed.dispatchEvent(new Event('input'));   // setRangeText는 input 이벤트를 내지 않는다
   });
 });
+
+// ---------- 문법 색 ----------
+// 완전한 파서가 아니라 "한 번 훑으며 토큰 종류만 가리는" 정규식이다. GLSL ES 3.0과 랩 입력 이름 기준.
+// 순서가 중요하다: 주석 → 전처리 → 숫자 → 이름. 주석 안의 단어나 vec2의 2가 따로 칠해지지 않게 먼저 잡힌 쪽이 이긴다.
+const HL_WORDS = (() => {
+  const map = new Map();
+  const add = (cls, words) => words.split(/\s+/).forEach((w) => w && map.set(w, cls));
+  add('t-kw', `if else for while do return break continue discard switch case default const in out inout uniform
+               precision highp mediump lowp struct layout flat smooth centroid invariant true false`);
+  add('t-type', `void bool int uint float vec2 vec3 vec4 ivec2 ivec3 ivec4 uvec2 uvec3 uvec4 bvec2 bvec3 bvec4
+                 mat2 mat3 mat4 mat2x2 mat2x3 mat2x4 mat3x2 mat3x3 mat3x4 mat4x2 mat4x3 mat4x4
+                 sampler2D sampler3D samplerCube sampler2DArray`);
+  add('t-fn', `radians degrees sin cos tan asin acos atan sinh cosh tanh asinh acosh atanh pow exp log exp2 log2
+               sqrt inversesqrt abs sign floor trunc round roundEven ceil fract mod modf min max clamp mix step
+               smoothstep isnan isinf length distance dot cross normalize faceforward reflect refract
+               matrixCompMult outerProduct transpose determinant inverse lessThan lessThanEqual greaterThan
+               greaterThanEqual equal notEqual any all not texture textureLod texelFetch textureSize
+               dFdx dFdy fwidth floatBitsToInt floatBitsToUint intBitsToFloat uintBitsToFloat`);
+  add('t-var', `iResolution iTime iTimeDelta iFrame iMouse iChannel0 iChannel1 mainImage fragColor fragCoord
+                vertexId vertexCount time resolution mouse v_color
+                position normal uv modelMatrix viewMatrix projectionMatrix cameraPosition outColor
+                gl_Position gl_PointSize gl_FragCoord gl_VertexID gl_InstanceID gl_FrontFacing gl_PointCoord`);
+  return map;
+})();
+const HL_TOKEN = /(\/\/[^\n]*)|(\/\*[\s\S]*?(?:\*\/|$))|(^[ \t]*#[^\n]*)|(\b\d+\.?\d*(?:[eE][+-]?\d+)?[uUfF]?|\.\d+(?:[eE][+-]?\d+)?)|([A-Za-z_]\w*)/gm;
+const escapeHtml = (t) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+function highlightCode(src) {
+  let html = '', at = 0;
+  for (const m of src.matchAll(HL_TOKEN)) {
+    html += escapeHtml(src.slice(at, m.index));
+    const t = escapeHtml(m[0]);
+    if (m[1] || m[2]) html += `<span class="t-com">${t.replace('[NEW]', '<span class="t-new">[NEW]</span>')}</span>`;
+    else if (m[3]) html += `<span class="t-pre">${t}</span>`;
+    else if (m[4]) html += `<span class="t-num">${t}</span>`;
+    else { const cls = HL_WORDS.get(m[0]); html += cls ? `<span class="${cls}">${t}</span>` : t; }
+    at = m.index + m[0].length;
+  }
+  // 끝의 빈 줄 2개: textarea는 마지막 줄바꿈 뒤 빈 줄과 가로 스크롤바 높이만큼 더 내려갈 수 있다.
+  // 색칠 레이어가 그만큼 스크롤될 여유가 없으면 맨 아래에서 글자가 어긋난다.
+  return html + escapeHtml(src.slice(at)) + '\n\n';
+}
+function syncScroll(ed) {
+  const pre = ed.previousElementSibling;
+  pre.scrollTop = ed.scrollTop;
+  pre.scrollLeft = ed.scrollLeft;
+}
+function highlight(ed) {
+  ed.previousElementSibling.innerHTML = highlightCode(ed.value);
+  syncScroll(ed);
+}
 
 // ---------- 그리기 ----------
 let start = -1, last = 0, frame = 0;
